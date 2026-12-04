@@ -1,0 +1,2 @@
+# Keep each file's existing line endings and BOM unchanged during checkout.
+* -text

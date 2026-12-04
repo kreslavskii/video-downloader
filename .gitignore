@@ -1,0 +1,35 @@
+# Publish project files and the portable distribution only.
+/*
+!/.gitignore
+!/.gitattributes
+!/AGENTS.md
+!/README.md
+!/LICENSE
+!/LICENSE.*
+!/requirements.txt
+!/*.py
+!/*.bat
+# Legacy standalone tool is not part of the published application.
+/vimeo_download.py
+!/tests/
+/tests/*
+!/tests/*.py
+!/packaging/
+!/portable/
+/portable/**/runtime/
+
+# Local data and generated caches, including in allowed directories.
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+downloads/
+tmp/
+_work/
+.env
+.env.*
+cookies*.txt
+*.log
