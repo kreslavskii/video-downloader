@@ -1,2 +1,2 @@
 # Keep each file's existing line endings and BOM unchanged during checkout.
-* -text
+* -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
