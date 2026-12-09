@@ -187,6 +187,53 @@ class ManagerTests(unittest.TestCase):
                     self.assertEqual(result.read_bytes(), fixture.read_bytes())
 
     @unittest.skipUnless(shutil.which('ffmpeg'), 'Для создания тестового видео нужен ffmpeg')
+    def test_truncated_audio_is_not_reported_as_saved(self):
+        complete = self.root / 'complete.m4a'
+        subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error',
+                        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12',
+                        '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(complete)], check=True)
+        content = complete.read_bytes()
+        (self.root / 'truncated.m4a').write_bytes(content[:len(content) // 2])
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=str(self.root)))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f'http://127.0.0.1:{server.server_port}'
+        info_path = self.root / 'audio.info.json'
+
+        def command(url, options, template=None):
+            return build_command(url, options, template)[:-2] + ['--load-info-json', str(info_path)]
+
+        with patch('download_manager.build_command', side_effect=command), \
+                patch.object(self.manager, '_download_with_browser') as browser:
+            for source, expected_status in [('truncated', 'error'), ('complete', 'done')]:
+                info_path.write_text(json.dumps(dict(id='audio', title='Audio', duration=12,
+                                                    url=f'{base}/{source}.m4a', ext='m4a',
+                                                    vcodec='none', acodec='aac')), encoding='utf-8')
+                options = DownloadOptions(str(self.root / source), quality='audio', container='auto')
+                self.manager.start([base + '/' + source + '.m4a'], options)
+                wait_until(lambda: not self.manager.snapshot()['busy'], timeout=30)
+                state = self.manager.snapshot()
+                job = state['jobs'][0]
+                self.assertEqual(job['status'], expected_status, state['logs'])
+                self.assertEqual(job['expected_duration'], 12)
+                result = Path(job['filepath'])
+                self.assertEqual(result.suffix, '.mp3')
+                self.assertTrue(result.is_file())
+                if source == 'truncated':
+                    self.assertIn('Файл неполный', job['detail'])
+                    self.assertLess(job['actual_duration'], 10)
+                    modified = result.stat().st_mtime_ns
+                    # Existing shortened files must not become successful on retry.
+                    self.manager.start([base + '/truncated.m4a'], options)
+                    wait_until(lambda: not self.manager.snapshot()['busy'], timeout=30)
+                    self.assertEqual(self.manager.snapshot()['jobs'][0]['status'], 'error')
+                    self.assertEqual(result.stat().st_mtime_ns, modified)
+                else:
+                    self.assertAlmostEqual(job['actual_duration'], 12, delta=0.1)
+            browser.assert_not_called()
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'Для создания тестового видео нужен ffmpeg')
     def test_real_download_error_then_success_and_existing_file(self):
         fixture = self.root / 'sample.mp4'
         subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error',

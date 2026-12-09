@@ -7,7 +7,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 
 ROOT = Path(__file__).resolve().parent
-APP_FILES = ('app.py', 'download_manager.py', 'browser_capture.py', 'smotrim_download.py', 'requirements.txt')
+APP_FILES = ('app.py', 'download_manager.py', 'browser_capture.py', 'folder_picker.py',
+             'smotrim_download.py', 'requirements.txt')
 LAUNCHER_FILES = ('start.bat', 'setup.ps1', 'dependencies.json', 'README.md')
 
 

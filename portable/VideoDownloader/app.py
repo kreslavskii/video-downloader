@@ -1,15 +1,20 @@
 """Локальный интерфейс загрузчика. Запуск: start.bat или python app.py."""
 
 import argparse
+import asyncio
 from contextlib import suppress
 import os
 from pathlib import Path
 import shutil
 import socket
-
-from nicegui import app, ui
+import subprocess
+import sys
 
 from download_manager import BASE_DIR, DownloadManager, DownloadOptions
+
+os.environ.setdefault('NICEGUI_STORAGE_PATH', str(BASE_DIR / '.nicegui'))
+
+from nicegui import app, ui
 
 
 def choose_port(preferred: int = 8080, host: str = '127.0.0.1') -> int:
@@ -98,6 +103,30 @@ def open_folder(path: str) -> None:
         ui.notify(str(error), type='warning')
 
 
+async def choose_folder(path: str) -> str | None:
+    if os.name != 'nt':
+        raise ValueError('Окно выбора папки доступно в Windows.')
+    folder = Path(path.strip().strip('"') or BASE_DIR).expanduser()
+    if not folder.is_absolute():
+        folder = BASE_DIR / folder
+    folder = next((parent for parent in (folder, *folder.parents) if parent.is_dir()), BASE_DIR)
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-B', '-X', 'utf8', str(BASE_DIR / 'folder_picker.py'), str(folder.resolve()),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        output, _ = await process.communicate()
+        if process.returncode:
+            raise OSError('Не удалось открыть окно выбора папки.')
+        return output.decode('utf-8-sig').strip() or None
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+
 @ui.page('/')
 def index() -> None:
     ui.colors(primary='#68658d', secondary='#4f747b', accent='#8b7394', dark='#343e45',
@@ -105,7 +134,46 @@ def index() -> None:
     ui.add_css(CSS)
     controls = []
     cards = {}
-    previous = {'busy': False, 'logs': None, 'signature': None}
+    previous = {'busy': False, 'logs': None, 'signature': None, 'choosing_folder': False}
+
+    async def browse_folder() -> None:
+        if previous['choosing_folder'] or manager.snapshot()['busy']:
+            return
+        previous['choosing_folder'] = True
+        sync()
+        try:
+            selected = await choose_folder(output.value or '')
+            if selected:
+                output.set_value(selected)
+        except (OSError, ValueError, RuntimeError) as error:
+            ui.notify(str(error), type='warning')
+        finally:
+            previous['choosing_folder'] = False
+            sync()
+
+    def update_default_folder() -> None:
+        use_default.set_value(output.value == app.storage.general.get('output_dir'))
+
+    def save_default_folder(event) -> None:
+        if not event.args:
+            app.storage.general.pop('output_dir', None)
+            return
+        try:
+            value = (output.value or '').strip().strip('"')
+            if not value:
+                raise ValueError('Укажите папку для сохранения.')
+            folder = Path(value).expanduser()
+            if not folder.is_absolute():
+                folder = BASE_DIR / folder
+            folder = folder.resolve()
+            if folder.exists() and not folder.is_dir():
+                raise ValueError('Укажите папку, а не файл.')
+            app.storage.general['output_dir'] = str(folder)
+            output.set_value(str(folder))
+            ui.notify('Папка по умолчанию сохранена.', type='positive')
+        except (OSError, ValueError, RuntimeError) as error:
+            update_default_folder()
+            ui.notify(str(error), type='warning')
 
     def start_downloads() -> None:
         try:
@@ -165,8 +233,18 @@ def index() -> None:
                                           value='mp4', label='Выходной формат', on_change=format_changed).props('outlined').classes('flex-1 min-w-0')
                 controls += [quality, container]
                 format_hint = ui.label('Если исходный формат отличается, видео будет преобразовано в MP4.').classes('muted -mt-3')
-                output = ui.input('Папка для сохранения', value=str(BASE_DIR / 'downloads')).props('outlined').classes('w-full')
-                controls.append(output)
+                output = ui.input('Папка для сохранения',
+                                  value=app.storage.general.get('output_dir', str(BASE_DIR / 'downloads'))).props('outlined').classes('w-full')
+                with output.add_slot('append'):
+                    browse_button = ui.button(icon='folder_open', on_click=browse_folder).props(
+                        'flat round dense color=secondary aria-label="Выбрать папку…"')
+                    browse_button.tooltip('Выбрать папку…')
+                use_default = ui.checkbox('Использовать по умолчанию',
+                                          value='output_dir' in app.storage.general).classes('-mt-3')
+                # Only a user toggle changes the saved preference; editing the path does not.
+                use_default.on('update:model-value', save_default_folder, [None])
+                output.on_value_change(update_default_folder)
+                controls += [output, use_default, browse_button]
                 ui.button('Открыть папку', icon='folder_open', on_click=lambda: open_folder(output.value or '')).props('flat dense color=secondary').classes('-mt-3')
                 with ui.expansion('Авторизация', icon='key').classes('w-full'):
                     cookies = ui.input('Путь к cookies.txt', placeholder=r'C:\Users\…\cookies.txt').props('outlined').classes('w-full mt-3')
@@ -206,9 +284,10 @@ def index() -> None:
     def sync() -> None:
         state = manager.snapshot()
         jobs, busy = state['jobs'], state['busy']
+        form_busy = busy or previous['choosing_folder']
         for control in controls:
-            control.set_enabled(not busy)
-        quality.set_enabled(not busy and container.value != 'mp3')
+            control.set_enabled(not form_busy)
+        quality.set_enabled(not form_busy and container.value != 'mp3')
         cancel_button.set_visibility(busy)
         if busy and not previous['busy']:
             cancel_button.enable()

@@ -17,6 +17,8 @@ from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright, expect
 
+from folder_picker_smoke import assert_modern_dialog, user32, wait_for_dialog
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,7 +54,8 @@ def main():
             command = f'""{ROOT / "start.bat"}" --no-browser --port {port}"'
             process = subprocess.Popen(f'cmd.exe /d /s /c {command}', cwd=temp,
                                        stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                       env={**os.environ, 'PIP_NO_INDEX': '1'},
+                                       env={**os.environ, 'PIP_NO_INDEX': '1',
+                                            'NICEGUI_STORAGE_PATH': str(directory / 'settings')},
                                        creationflags=subprocess.CREATE_NO_WINDOW)
             try:
                 deadline = time.monotonic() + 30
@@ -74,6 +77,56 @@ def main():
                     page.on('pageerror', lambda e: errors.append(str(e)))
                     page.goto(f'http://127.0.0.1:{port}', wait_until='networkidle')
                     expect(page.get_by_label('Выходной формат', exact=True)).to_have_value('MP4')
+                    output = page.get_by_label('Папка для сохранения')
+                    browse = page.get_by_role('button', name='Выбрать папку…', exact=True)
+                    expect(browse).to_be_visible()
+                    expect(browse).to_be_enabled()
+                    use_default = page.get_by_role('checkbox', name='Использовать по умолчанию', exact=True)
+                    expect(output).to_have_value(str(ROOT / 'downloads'))
+                    expect(use_default).not_to_be_checked()
+                    saved_folder = str(directory / 'папка по умолчанию')
+                    Path(saved_folder).mkdir()
+                    output.fill(str(Path(saved_folder) / 'ещё не создана'))
+                    browse.click()
+                    expect(browse).to_be_disabled()
+                    hwnd = wait_for_dialog(process)
+                    assert_modern_dialog(hwnd)
+                    assert user32.PostMessageW(user32.GetDlgItem(hwnd, 1), 0xF5, 0, 0)
+                    expect(browse).to_be_enabled(timeout=10000)
+                    expect(output).to_have_value(saved_folder)
+                    browse.click()
+                    expect(browse).to_be_disabled()
+                    hwnd = wait_for_dialog(process)
+                    assert_modern_dialog(hwnd)
+                    assert user32.PostMessageW(user32.GetDlgItem(hwnd, 2), 0xF5, 0, 0)
+                    expect(browse).to_be_enabled(timeout=10000)
+                    expect(output).to_have_value(saved_folder)
+                    use_default.click()
+                    expect(page.get_by_text('Папка по умолчанию сохранена.', exact=True)).to_be_visible()
+                    page.reload(wait_until='networkidle')
+                    expect(output).to_have_value(saved_folder)
+                    expect(use_default).to_be_checked()
+                    output.fill(str(directory / 'разовая загрузка'))
+                    expect(use_default).not_to_be_checked()
+                    page.reload(wait_until='networkidle')
+                    expect(output).to_have_value(saved_folder)
+                    output.fill('')
+                    use_default.click()
+                    expect(page.get_by_text('Укажите папку для сохранения.', exact=True)).to_be_visible()
+                    expect(use_default).not_to_be_checked()
+                    page.reload(wait_until='networkidle')
+                    expect(output).to_have_value(saved_folder)
+                    output.fill(str(fixture))
+                    use_default.click()
+                    expect(page.get_by_text('Укажите папку, а не файл.', exact=True)).to_be_visible()
+                    expect(use_default).not_to_be_checked()
+                    page.reload(wait_until='networkidle')
+                    expect(output).to_have_value(saved_folder)
+                    use_default.click()
+                    expect(use_default).not_to_be_checked()
+                    page.reload(wait_until='networkidle')
+                    expect(output).to_have_value(str(ROOT / 'downloads'))
+                    expect(use_default).not_to_be_checked()
                     page.get_by_role('button', name='Скачать', exact=True).click()
                     expect(page.locator('.error-box')).to_contain_text('Добавьте хотя бы одну ссылку')
                     page.get_by_label('Папка для сохранения').fill(str(directory / 'загрузки'))
@@ -99,10 +152,11 @@ def main():
                     expect(page.get_by_label('Качество', exact=True)).to_be_enabled()
                     expect(page.get_by_text('Если исходный формат отличается, видео будет преобразовано в MKV.', exact=True)).to_be_visible()
                     page.set_viewport_size({'width': 390, 'height': 844})
+                    expect(browse).to_be_visible()
                     assert not page.evaluate('document.documentElement.scrollWidth > innerWidth'), 'Горизонтальная прокрутка'
                     assert not errors, errors
                     browser.close()
-                print('OK: BAT from another directory, offline dependencies, validation, queue, MP3, reload, mobile layout')
+                print('OK: BAT from another directory, offline dependencies, modern folder dialog, default folder, validation, queue, MP3, reload, mobile layout')
             finally:
                 subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

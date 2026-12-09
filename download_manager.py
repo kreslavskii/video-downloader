@@ -2,9 +2,11 @@
 
 from collections import deque
 from dataclasses import dataclass, replace
+from datetime import timedelta
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -79,6 +81,7 @@ def build_command(url: str, options: DownloadOptions, template: str | None = Non
         '--windows-filenames', '--trim-filenames', '160', '--continue', '--no-overwrites',
         '--paths', options.output_dir,
         '--output', template or '%(title).150B [%(id)s].%(ext)s',
+        '--print', 'before_dl:__MEDIA__%(.{duration,is_live})j',
         '--print', 'before_dl:__TITLE__%(title)j',
         '--print', 'after_move:__FILE__%(filepath)j',
         '--progress-template', 'download:__PROGRESS__'
@@ -184,7 +187,16 @@ class DownloadManager:
             job.update(values)
 
     def _read_line(self, job: dict, line: str, keep_title: bool = False) -> None:
-        if line.startswith('__TITLE__'):
+        if line.startswith('__MEDIA__'):
+            data = json.loads(line[len('__MEDIA__'):])
+            duration = data.get('duration')
+            expected = (duration if not data.get('is_live') and isinstance(duration, (int, float))
+                        and math.isfinite(duration) and duration > 0 else None)
+            self._update(job, expected_duration=expected)
+            if expected is not None:
+                with self._lock:
+                    self._logs.append(f'Длительность источника: {timedelta(seconds=round(expected))}')
+        elif line.startswith('__TITLE__'):
             if not keep_title:
                 self._update(job, title=json.loads(line[len('__TITLE__'):]))
         elif line.startswith('__FILE__'):
@@ -214,7 +226,8 @@ class DownloadManager:
                 if line.startswith('ERROR:'):
                     job['detail'] = line.removeprefix('ERROR:').strip()
 
-    def _execute(self, job: dict, command: list[str], keep_title: bool = False) -> tuple[int, bool, bool]:
+    def _execute(self, job: dict, command: list[str], keep_title: bool = False,
+                 output: list[str] | None = None) -> tuple[int, bool, bool]:
         extraction_failed, started = False, False
         # Проверка отмены и публикация процесса неделимы для cancel().
         with self._lock:
@@ -232,6 +245,9 @@ class DownloadManager:
             for line in process.stdout:
                 line = line.strip()
                 if line:
+                    if output is not None:
+                        output.append(line)
+                        continue
                     started |= line.startswith(('__TITLE__', '__PROGRESS__', '__FILE__', '__POSTPROCESS__'))
                     if line.startswith('ERROR:'):
                         extraction_failed |= any(text in line.lower() for text in (
@@ -255,6 +271,39 @@ class DownloadManager:
             with self._lock:
                 self._process = None
         return returncode, extraction_failed, started
+
+    def _verify_duration(self, job: dict) -> None:
+        expected = job.get('expected_duration')
+        if expected is None:
+            return
+        ffprobe = shutil.which('ffprobe')
+        if not ffprobe:
+            with self._lock:
+                self._logs.append('Проверка длительности пропущена: ffprobe не найден.')
+            return
+        self._update(job, progress=None, detail='Проверка длительности файла…')
+        output = []
+        code, _, _ = self._execute(job, [ffprobe, '-v', 'error', '-show_entries', 'format=duration',
+                                       '-of', 'json', job['filepath']], output=output)
+        if self._cancel.is_set():
+            return
+        try:
+            actual = float(json.loads('\n'.join(output))['format']['duration'])
+            if code or not math.isfinite(actual) or actual <= 0:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise RuntimeError('Не удалось проверить длительность итогового файла. '
+                               'Файл оставлен в папке загрузки.') from None
+        self._update(job, actual_duration=actual)
+        with self._lock:
+            self._logs.append(f'Длительность файла: {timedelta(seconds=round(actual))}')
+        # Metadata often has integer seconds; allow rounding and encoder padding.
+        if actual + 2 < expected:
+            raise RuntimeError(
+                f'Файл неполный: {timedelta(seconds=round(actual))} '
+                f'вместо {timedelta(seconds=round(expected))}. '
+                'Файл сохранён для проверки. Для повторной загрузки выберите другую папку '
+                'или переименуйте этот файл.')
 
     def _download_with_browser(self, job: dict, options: DownloadOptions) -> int:
         from yt_dlp.utils import sanitize_filename
@@ -321,6 +370,7 @@ class DownloadManager:
         self._update(job, status='running', detail='Получение информации о видео…')
         with self._lock:
             self._logs.append(f'Ссылка: {job["url"]}')
+            self._logs.append('Загрузка через yt-dlp; браузер используется только при ошибке распознавания.')
         resolved = resolve_smotrim(job['url'])
         url, template = job['url'], None
         if resolved:
@@ -340,7 +390,9 @@ class DownloadManager:
         elif not job['filepath'] or not Path(job['filepath']).is_file():
             self._update(job, status='error', detail='Загрузчик не создал итоговый файл. Проверьте журнал.')
         else:
-            self._update(job, status='done', progress=1.0, detail='Сохранено')
+            self._verify_duration(job)
+            if not self._cancel.is_set():
+                self._update(job, status='done', progress=1.0, detail='Сохранено')
 
     def _run(self, options: DownloadOptions) -> None:
         try:

@@ -2,7 +2,6 @@
 /*
 !/.gitignore
 !/.gitattributes
-!/AGENTS.md
 !/README.md
 !/LICENSE
 !/LICENSE.*
@@ -18,8 +17,10 @@
 !/portable/
 /portable/**/runtime/
 
-# Local data and generated caches, including in allowed directories.
+# Local instructions, data and caches, including in allowed directories.
+AGENTS.md
 .venv/
+.nicegui/
 __pycache__/
 *.pyc
 *.pyo
