@@ -4,6 +4,8 @@
 и конвертация в MP4 или MKV. Несколько ссылок обрабатываются по очереди.
 Приложение работает локально; портативная версия предназначена для Windows.
 
+![Интерфейс приложения: выбор качества, формата и папки сохранения, очередь загрузок](docs/interface.png)
+
 ## Быстрый запуск
 
 1. [Скачайте ZIP](https://github.com/kreslavskii/video-downloader/releases/latest/download/VideoDownloader-portable.zip),

@@ -13,6 +13,9 @@
 !/tests/
 /tests/*
 !/tests/*.py
+!/docs/
+/docs/*
+!/docs/interface.png
 !/packaging/
 !/portable/
 /portable/**/runtime/
